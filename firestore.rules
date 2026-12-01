@@ -1,0 +1,77 @@
+rules_version = '2';
+
+// Aturan keamanan Firestore untuk aplikasi Presensi.
+//
+// Aplikasi TIDAK memakai Firebase Authentication: akun disimpan di koleksi
+// `users` (password berupa hash SHA-256 + salt) dan dicocokkan oleh aplikasi.
+// Karena server tidak mengetahui siapa penggunanya, aturan di bawah tidak
+// membatasi peran; yang divalidasi di server adalah QR presensi:
+//
+// - Perangkat guru menulis token acak baru ke session_tokens/{sessionId}
+//   setiap 15 detik dengan stempel waktu server.
+// - Token tidak dapat dibaca siapa pun, sehingga hanya bisa didapat dengan
+//   memindai QR di layar guru.
+// - Kehadiran via QR hanya diterima bila tokennya sama dengan token aktif
+//   (atau satu token sebelumnya) yang berumur < 45 detik menurut jam server,
+//   dan sesi masih berlangsung.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function session(sid) {
+      return get(/databases/$(database)/documents/sessions/$(sid)).data;
+    }
+
+    function validToken(sid, token) {
+      let t = get(/databases/$(database)/documents/session_tokens/$(sid)).data;
+      return (token == t.token || token == t.prevToken)
+        && request.time < t.updatedAt + duration.value(45, 's');
+    }
+
+    match /app/meta {
+      allow read: if true;
+      allow create: if true;
+      allow update: if request.resource.data.initialized == true;
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow read, write: if true;
+    }
+
+    match /classes/{id} {
+      allow read, write: if true;
+    }
+
+    match /subjects/{id} {
+      allow read, write: if true;
+    }
+
+    match /sessions/{sid} {
+      allow read, write: if true;
+    }
+
+    match /session_tokens/{sid} {
+      allow read: if false;
+      allow create, update: if request.resource.data.updatedAt == request.time;
+      allow delete: if true;
+    }
+
+    match /attendances/{aid} {
+      allow read: if true;
+
+      // Presensi mandiri siswa lewat scan QR.
+      allow create: if request.resource.data.method == 'qr'
+        && request.resource.data.status == 'hadir'
+        && aid == request.resource.data.sessionId + '_' + request.resource.data.studentId
+        && session(request.resource.data.sessionId).status == 'active'
+        && session(request.resource.data.sessionId).classId == request.resource.data.classId
+        && validToken(request.resource.data.sessionId, request.resource.data.token);
+
+      // Penandaan manual oleh guru (izin / sakit / alpa / hadir).
+      allow create, update: if request.resource.data.method == 'manual'
+        && aid == request.resource.data.sessionId + '_' + request.resource.data.studentId;
+
+      allow delete: if true;
+    }
+  }
+}
